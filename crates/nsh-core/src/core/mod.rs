@@ -2204,7 +2204,7 @@ impl<M: TextEngine> Core<M> {
         let _entered = self.components.runtime.enter();
         // Ops on a component's host go to its component, calls of a UI
         // set's modules to the module; the components learn whether JS
-        // listens to the back button and JS's shortcuts even before one
+        // listens to the back button and quit requests and JS's shortcuts even before one
         // mounts, so a component's own join them rather than replace them.
         if self.components.instances.is_empty()
             && !matches!(
@@ -2214,7 +2214,7 @@ impl<M: TextEngine> Core<M> {
                     ..
                 } | Op::Listen {
                     id: ROOT_ID,
-                    event: EventKind::BackPress | EventKind::KeyCommand,
+                    event: EventKind::BackPress | EventKind::KeyCommand | EventKind::QuitRequest,
                     ..
                 } | Op::SetProp {
                     id: ROOT_ID,
@@ -2853,6 +2853,7 @@ impl<M: TextEngine> Core<M> {
             self.sync_kept();
         }
         self.sync_back();
+        self.sync_quit();
         self.sync_keys();
         // Platforms animate the frames, insertions and removals that follow
         // in the batch; ops may already have queued some.

@@ -1367,7 +1367,7 @@ fn choose(surface: &Rc<Surface>, id: u32, role: Option<MenuRole>) {
     let hwnd = surface.hwnd();
     match role {
         // An embedding app's window is its own to close or keep.
-        // With `quitOnRequest: false` the app answers (`quit()`).
+        // While the app listens it answers (`quit()`).
         Some(MenuRole::Quit) if top_level(hwnd) => {
             if !crate::window_close::quit_request(surface, QuitReason::Menu) {
                 quit(surface);

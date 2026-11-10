@@ -839,10 +839,10 @@ fn popup(surface: &Rc<Surface>, items: &[MenuItem], at: Option<(f32, f32)>) {
 /// about the rest.
 pub(crate) fn choose(surface: &Rc<Surface>, id: u32, role: Option<MenuRole>) {
     match role {
-        // With `quitOnRequest: false` the app answers (`quit()`).
+        // While a standalone app listens it answers (`quit()`).
         Some(MenuRole::Quit)
             if crate::app::is_standalone()
-                && crate::window::main_quit_request(surface, QuitReason::Menu) => {}
+                && crate::window::quit_request(surface, QuitReason::Menu) => {}
         Some(MenuRole::Quit) if crate::app::quit() => {}
         // A view embedded in another app closes its window, as before.
         Some(MenuRole::Quit) => close(surface),

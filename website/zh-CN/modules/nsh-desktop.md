@@ -375,13 +375,17 @@ nsh.json 中没有 `"capabilities"` 的应用可以打开除浮层（overlay）�
 const Application: {
   quit(): void;
   restart(): void;
+  on(event: "quitRequest", listener: (event: { reason: QuitReason }) => void): () => void;
 };
+
+type QuitReason = "menu" | "dock";
 ```
 
 | 成员 | Rust | 说明 |
 |---|---|---|
 | `quit()` | `quit()` | 退出应用，与应用菜单的「退出」项（`{ role: "quit" }`）和平台的退出快捷键相同。 |
 | `restart()` | `restart()` | 像 `quit()` 一样退出应用，然后用相同的参数重新启动它。 |
+| `on("quitRequest", l)` | `on_quit_request(f)` | 收到用户的退出请求；有监听器时，应用在调用 `quit()` 时才退出。返回停止监听的函数。 |
 
 `Application.quit()` 用于应用自己的「退出」（自定义文字的菜单项、按钮），以及更新后重新启动。应用像最后一个窗口关闭时那样停止，然后结束运行；只关窗口会让应用继续运行时（为 Dock 保留的隐藏窗口、托盘图标）也一样。关闭的过程与「退出」菜单项相同：macOS 上的独立应用像按下 Cmd+Q 一样从 `run_app` 返回；在拥有窗口的 GPUI 应用中，请求以 `CloseRequest::Quit` 交给它的 `AppView::on_close_request` 回调，由应用在准备好后退出；其他平台上退出照常进行，与「退出」菜单项相同。嵌入在其他应用中的视图把应用的生命周期交给那个应用。在终端中应用结束，与退出角色相同。
 
@@ -399,6 +403,47 @@ async function changeLanguage(language: string) {
   if (await confirmRestart()) Application.restart();
 }
 ```
+
+### 退出请求
+
+默认情况下，「退出」菜单项、退出快捷键（Command-Q、Ctrl+Q）和 Dock 的「退出」会立即退出应用。有不能丢下的工作（未保存的修改、进行中的操作）的应用可以监听这些请求：有监听器时由应用负责退出，就像处理自己 `Quit` 动作的 GPUI 应用，应用调用 `quit()` 时才退出。`reason` 为 `"menu"` 表示「退出」菜单项和退出快捷键，`"dock"` 表示 Dock 的「退出」以及其他应用请求它退出（macOS）。
+
+```rust tabs
+use nsh_core::{
+    desktop::QuitReason,
+    element::desktop::{on_quit_request, quit},
+    prelude::*,
+};
+
+#[component]
+fn Document() -> impl IntoElement {
+    let saved = signal(true);
+    // 随组件一起移除：之后应用又会立即退出。
+    on_quit_request(move |_reason: QuitReason| {
+        if saved.get() {
+            quit();
+        } else {
+            ask_to_save(); // 保存后退出；取消则继续运行
+        }
+    });
+    editor()
+}
+```
+
+```tsx tabs
+import { Application } from "nsh/desktop";
+
+function Document() {
+  // 随组件一起移除（或调用它返回的函数）。
+  Application.on("quitRequest", ({ reason }) => {
+    if (saved()) Application.quit();
+    else askToSave(); // 保存后退出；取消则继续运行
+  });
+  return <Editor />;
+}
+```
+
+平台从不等待应用：它当场拒绝请求并通知应用，`quit()` 就是应用的回答，调用后直接退出，不会再次询问。注销、重启和关机由系统负责，照常退出。macOS、Windows 和 Linux 上的独立应用会收到请求；嵌入在其他应用中的视图把退出交给那个应用（GPUI 应用的 `AppView::on_close_request`）。
 
 ## 自定义标题栏
 

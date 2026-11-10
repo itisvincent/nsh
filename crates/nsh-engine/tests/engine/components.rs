@@ -2550,6 +2550,54 @@ fn app_quit_reaches_the_platform() {
     }
 }
 
+const QUIT_REQUEST: &str = r#"import { mount, signal, Text } from "nsh";
+import { Application } from "nsh/desktop";
+
+const heard = signal("none");
+const stop = Application.on("quitRequest", ({ reason }) => {
+  heard.set(reason);
+  stop();
+});
+
+mount(() => <Text>{`heard ${heard()}`}</Text>);
+"#;
+
+/// While the app listens to quit requests the root listens to them, so the
+/// platform reports them instead of quitting; the listener hears the reason,
+/// and once it stops the root no longer listens.
+#[test]
+fn quit_requests_reach_the_apps_listener() {
+    let listens = |batches: &[MountBatch]| {
+        batches
+            .iter()
+            .flat_map(|b| &b.items)
+            .rev()
+            .find_map(|i| match i {
+                MountItem::Events {
+                    id: ROOT_ID,
+                    events,
+                } => Some(events.contains(EventKind::QuitRequest)),
+                _ => None,
+            })
+    };
+    let (engine, rx) = start_in(
+        QUIT_REQUEST,
+        Environment {
+            os: nsh_engine::Os::MacOs,
+            ..Environment::default()
+        },
+    );
+    let first = until(&rx, |b| shows(b, "heard none"));
+    assert_eq!(listens(&first), Some(true), "{first:?}");
+    engine.control().dispatch_event(
+        ROOT_ID,
+        EventKind::QuitRequest,
+        nsh_core::desktop::QuitReason::Dock.payload(),
+    );
+    let heard = until(&rx, |b| shows(b, "heard dock"));
+    assert_eq!(listens(&heard), Some(false), "{heard:?}");
+}
+
 /// German's data stands for what the bundle of an app listing it carries.
 const LOCALE: &str = r#"import { mount, Text } from "nsh";
 import { fontScale, locale } from "nsh";

@@ -414,6 +414,12 @@ too (`app.rs` `restart_app`) and marks the run; once `app.run()` returns, `run_a
 again (the executable itself outside a bundle). A development host (feature `dev`) only quits: `nsh run` ends with
 its host and stops the dev server, so a host started again would be cut off from both.
 
+While the root listens to `EventKind::QuitRequest` (`Application.on("quitRequest")`, `on_quit_request`),
+`applicationShouldTerminate:` reports the Quit item, the quit key and the Dock's Quit (`app.rs` `quit_reason`: no
+current Apple event, or a quit event without `kAEQuitReason`) and returns `NSTerminateCancel` at once; the app quits
+later through `quit_app()`, which never asks again. A quit event with a reason (logging out, restarting, shutting down)
+terminates as before: the system's flow is never held up.
+
 Acceptance requires visible/hidden/minimized close, Dock reopen preserving
 state and transfers, repeated reopen without duplicate windows, Quit while
 hidden, a test's quit, and cleanup after run_app returns. Source implementation

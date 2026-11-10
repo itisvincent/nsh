@@ -74,9 +74,11 @@ function App() {
       <View
         testID="application"
         onPress={() => {
+          const stop = Application.on("quitRequest", ({ reason }) => calls.set(`quit request ${reason}`));
+          stop();
           Application.quit();
           Application.restart();
-          calls.set(`application done, quit ${typeof Application.quit}, restart ${typeof Application.restart}`);
+          calls.set(`application done, quit ${typeof Application.quit}, restart ${typeof Application.restart}, on ${typeof stop}`);
         }}
       >
         <Text>Application calls</Text>

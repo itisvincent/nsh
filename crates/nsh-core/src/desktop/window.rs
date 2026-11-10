@@ -77,8 +77,8 @@ pub enum CloseReason {
     System,
 }
 
-/// How the user or the system asked to quit the app (`quitRequest`'s
-/// `reason`; the main window's `quitOnRequest`).
+/// How the user asked to quit the app (`Application.on("quitRequest")`'s
+/// `reason`, [`crate::element::desktop::on_quit_request`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PropEnum)]
 pub enum QuitReason {
     /// The application menu's Quit item or the platform's quit key
@@ -87,8 +87,34 @@ pub enum QuitReason {
     Menu,
     /// The Dock's Quit, or another app asking it to quit (macOS).
     Dock,
-    /// The system: logging out, restarting, shutting down.
-    System,
+}
+
+impl QuitReason {
+    /// The event a platform sends on the root for this request
+    /// ([`crate::EventKind::QuitRequest`]'s payload: `{ reason }`), when the
+    /// root listens to it.
+    pub fn payload(self) -> crate::EventPayload {
+        use crate::element::PropEnum;
+        crate::EventPayload::Map(vec![(
+            "reason",
+            crate::PayloadValue::Str(self.js_name().to_owned()),
+        )])
+    }
+
+    /// The reason a request's payload names ([`Self::payload`]); the Quit
+    /// item's when it names none.
+    pub(crate) fn of(payload: &crate::EventPayload) -> Self {
+        match payload {
+            crate::EventPayload::Map(entries)
+                if entries.iter().any(|(k, v)| {
+                    *k == "reason" && matches!(v, crate::PayloadValue::Str(s) if s == "dock")
+                }) =>
+            {
+                Self::Dock
+            }
+            _ => Self::Menu,
+        }
+    }
 }
 
 /// Why a window of the app's own closed (`<Window>`'s `onOpenChange`'s
@@ -490,11 +516,6 @@ attributes! {
     /// A press of its close button (or the close key) closes it at once;
     /// `false`: the app hears `closePress` and closes it when it decides.
     close_on_press: bool = "closeOnPress", plain;
-    /// The main window's only: a request to quit the app (its Quit item,
-    /// the quit key, the Dock's Quit, logging out) quits it at once;
-    /// `false`: the app hears `quitRequest` and calls `quit()` when it is
-    /// ready, or keeps running. Ignored on a window of the app's own.
-    quit_on_request: bool = "quitOnRequest", plain;
     /// Escape closes it.
     close_on_escape: bool = "closeOnEscape", plain;
     /// Losing the focus closes it.
@@ -539,7 +560,6 @@ impl WindowAttributes {
             focusable: Some(true),
             activate: Some(true),
             close_on_press: Some(true),
-            quit_on_request: Some(true),
             close_on_escape: Some(false),
             close_on_blur: Some(false),
             level: Some(WindowLevel::Normal),
@@ -1077,13 +1097,6 @@ pub enum WindowEvent {
     ClosePress {
         /// How they asked.
         reason: CloseReason,
-    },
-    /// The user or the system asked to quit the app, on the main window
-    /// only, while its `quitOnRequest` is `false`: the app is still
-    /// running, and quits when it calls `quit()`.
-    QuitRequest {
-        /// How they asked.
-        reason: QuitReason,
     },
     /// The platform closed it by itself (a policy the app set: its root
     /// stays until the app removes it, hidden).

@@ -32,28 +32,23 @@ const FALLBACK: Duration = Duration::from_millis(250);
 /// The timer of [`FALLBACK`] (`SetTimer`'s id on the main window).
 const TIMER: usize = 0x4e53_4843;
 
-/// The user (the Quit item, its key) or the system (ending the session)
-/// asked the app to quit: with the main window's `quitOnRequest: false`
-/// the app hears it and quits when it calls `quit()`. Whether it was
-/// reported (else the app quits as before).
+/// The user asked the app to quit (its Quit item, the quit key): while the
+/// app listens (`Application.on("quitRequest")`, the root's
+/// [`EventKind::QuitRequest`]) it hears the request and quits when it calls
+/// `quit()`. Whether it was reported (else the app quits as before). The
+/// session ending is the system's: never held up.
 pub(crate) fn quit_request(surface: &Surface, reason: QuitReason) -> bool {
-    let Some(shell) = crate::window::shell(surface.hwnd()) else {
-        return false;
-    };
-    if shell.attrs().quit_on_request {
-        return false;
+    let listens = surface
+        .view(ROOT_ID)
+        .is_some_and(|root| root.state().events.contains(EventKind::QuitRequest));
+    let mut sent = false;
+    if listens {
+        surface.control(|control| {
+            sent = true;
+            control.dispatch_event(ROOT_ID, EventKind::QuitRequest, reason.payload());
+        });
     }
-    let mut running = false;
-    surface.control(|_| running = true);
-    if !running {
-        return false;
-    }
-    surface.event(
-        ROOT_ID,
-        EventKind::Window,
-        EventPayload::Window(Box::new(WindowEvent::QuitRequest { reason })),
-    );
-    true
+    sent
 }
 
 /// The user asked to close the main window, as `reason` says.

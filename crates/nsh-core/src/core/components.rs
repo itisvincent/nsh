@@ -674,6 +674,9 @@ pub(super) struct Components {
     insets: FxHashMap<NodeId, EdgeInsets>,
     /// JS listens to the back button (`BackHandler`) on the root.
     js_back: bool,
+    /// JS listens to requests to quit (`Application.on("quitRequest")`)
+    /// on the root.
+    js_quit: bool,
     /// JS's keyboard shortcuts (`nsh/keymap`: the root's `Prop::Keymap`),
     /// which the root's table joins with the views'.
     js_keymap: Arc<crate::keymap::Keymap>,
@@ -768,6 +771,7 @@ impl Default for Components {
             list_layouts: FxHashMap::default(),
             insets: FxHashMap::default(),
             js_back: false,
+            js_quit: false,
             js_keymap: Arc::new(crate::keymap::Keymap::default()),
             js_keys: false,
             touch: super::touch::TouchState::default(),
@@ -1479,6 +1483,21 @@ impl<M: TextEngine> Core<M> {
                 Ok(Some(Op::Listen {
                     id: crate::ROOT_ID,
                     event: EventKind::BackPress,
+                    enabled: enabled || rust,
+                }))
+            }
+            // The root listens to requests to quit while JS or a component
+            // does.
+            Op::Listen {
+                id: crate::ROOT_ID,
+                event: EventKind::QuitRequest,
+                enabled,
+            } => {
+                self.components.js_quit = enabled;
+                let rust = !self.components.executor.quit.borrow().is_empty();
+                Ok(Some(Op::Listen {
+                    id: crate::ROOT_ID,
+                    event: EventKind::QuitRequest,
                     enabled: enabled || rust,
                 }))
             }
@@ -5959,11 +5978,6 @@ impl<M: TextEngine> Core<M> {
                         {
                             self.components.runtime.main_close_pressed(*reason);
                         }
-                        crate::desktop::WindowEvent::QuitRequest { reason }
-                            if id == crate::ROOT_ID =>
-                        {
-                            self.components.runtime.quit_requested(*reason);
-                        }
                         _ => {}
                     }
                 }
@@ -6060,6 +6074,19 @@ impl<M: TextEngine> Core<M> {
                     }
                 }
                 true
+            }
+            EventKind::QuitRequest if id == crate::ROOT_ID => {
+                let reason = crate::desktop::QuitReason::of(payload);
+                let listeners = self.components.executor.quit.borrow().all();
+                for listener in listeners {
+                    let result = caught(|| listener(reason));
+                    self.apply_actions();
+                    if let Err(message) = result {
+                        log::error!(target: "js", "a quit request listener failed: {message}");
+                    }
+                }
+                // JS's listeners hear it next.
+                !self.components.js_quit
             }
             EventKind::BackPress if id == crate::ROOT_ID => {
                 // The top overlay listening takes it first.
@@ -6304,6 +6331,23 @@ impl<M: TextEngine> Core<M> {
             log::error!(target: "js", "a back press listener failed: {message}");
             false
         })
+    }
+
+    /// The root listens to requests to quit while JS or a component does:
+    /// follows the components' listeners coming and going.
+    pub(super) fn sync_quit(&mut self) {
+        let rust = {
+            let mut quit = self.components.executor.quit.borrow_mut();
+            if !std::mem::take(&mut quit.changed) {
+                return;
+            }
+            !quit.is_empty()
+        };
+        let _ = self.apply_op(Op::Listen {
+            id: crate::ROOT_ID,
+            event: EventKind::QuitRequest,
+            enabled: rust || self.components.js_quit,
+        });
     }
 
     /// The root listens to the back button while JS or a component does:
