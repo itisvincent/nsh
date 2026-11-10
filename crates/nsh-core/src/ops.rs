@@ -257,6 +257,7 @@ events! {
     Audio = "onAudio": "A sound or a player reported (root only; payload: [`EventPayload::Audio`]).",
     Window = "onWindow" as "": "A window of the app's own reported its state, a close press or that it closed (on its root node; desktops; payload: [`EventPayload::Window`]).",
     EditAction = "onEditAction" as "": "An action was chosen from the edit menu a [`Command::OpenEditMenu`] opened on an input (payload: `action`, an [`EditAction`]'s name); Paste is the input's own paste (`onPaste`), never reported.",
+    QuitRequest = "onQuitRequest" as "": "The user asked the app to quit: its Quit item, the quit key, the Dock's Quit (root only; desktops; payload: `reason`, a [`crate::desktop::QuitReason`]'s name). While the root listens, the platform reports it instead of quitting, and the app quits with [`crate::desktop::DesktopCommand::Quit`] when it is ready.",
 
 }
 

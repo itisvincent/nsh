@@ -21243,30 +21243,41 @@ mod rust_windows {
     }
 
     thread_local! {
-        static QUITS: RefCell<Vec<(String, crate::desktop::QuitReason)>> =
+        static QUITS: RefCell<Vec<crate::desktop::QuitReason>> =
             const { RefCell::new(Vec::new()) };
     }
 
+    /// Hears the requests to quit while it is open (quits at the Dock's);
+    /// a press closes it.
     #[component]
     fn QuitRequests() -> impl IntoElement {
-        let main = crate::element::desktop::main_window();
-        main.set(crate::desktop::WindowAttributes {
-            quit_on_request: Some(false),
-            ..Default::default()
-        });
-        main.on_quit_request(|reason| QUITS.with(|q| q.borrow_mut().push(("main".into(), reason))));
-        view().child(window().id("notes").content(|| {
-            let this = current_window();
-            let id = this.id().to_owned();
-            this.on_quit_request(move |reason| {
-                QUITS.with(|q| q.borrow_mut().push((id.clone(), reason)))
-            });
-            text("Notes")
-        }))
+        let open = signal(true);
+        view()
+            .on_press(move |_: &()| open.set(false))
+            .child(when(open, || {
+                crate::element::desktop::on_quit_request(|reason| {
+                    QUITS.with(|q| q.borrow_mut().push(reason));
+                    if reason == crate::desktop::QuitReason::Dock {
+                        crate::element::desktop::quit();
+                    }
+                });
+                text("Editor")
+            }))
+    }
+
+    /// Whether the batch makes the root listen to requests to quit, or stop.
+    fn root_listens_to_quit(batch: &MountBatch) -> Option<bool> {
+        batch.items.iter().rev().find_map(|i| match i {
+            MountItem::Events {
+                id: ROOT_ID,
+                events,
+            } => Some(events.contains(EventKind::QuitRequest)),
+            _ => None,
+        })
     }
 
     #[test]
-    fn the_main_window_hears_quit_requests_and_asks_for_them() {
+    fn a_quit_request_listener_owns_quitting_while_it_lives() {
         use crate::desktop::QuitReason;
         let mut c = core();
         c.set_environment(crate::element::Environment {
@@ -21275,38 +21286,72 @@ mod rust_windows {
         });
         c.mount_root(&Root::of::<QuitRequests>());
         let batch = c.commit().unwrap();
-        let commands = desktop_commands(&batch);
-        assert!(
-            commands.iter().any(|(id, c)| *id == crate::ROOT_ID
-                && matches!(
-                    c,
-                    DesktopCommand::SetAttributes(a) if a.quit_on_request == Some(false)
-                )),
-            "the main window asks to hear quit requests: {commands:?}"
-        );
-        let notes = commands
+        assert_eq!(root_listens_to_quit(&batch), Some(true), "it listens");
+        let pressable = batch
+            .items
             .iter()
-            .find_map(|(_, c)| match c {
-                DesktopCommand::OpenWindow(_) => Some(()),
+            .find_map(|i| match i {
+                MountItem::Events { id, events } if events.contains(EventKind::Press) => Some(*id),
                 _ => None,
             })
-            .is_some();
-        assert!(notes, "one window opens: {commands:?}");
-        for reason in [QuitReason::Menu, QuitReason::Dock, QuitReason::System] {
-            c.component_event(
-                crate::ROOT_ID,
-                EventKind::Window,
-                &EventPayload::Window(Box::new(WindowEvent::QuitRequest { reason })),
-            );
-            let _ = c.commit();
+            .unwrap();
+        for reason in ["menu", "dock"] {
+            let payload = EventPayload::Map(vec![("reason", PayloadValue::Str(reason.into()))]);
+            // Only the components listen: nothing goes on to JS.
+            assert!(c.component_event(ROOT_ID, EventKind::QuitRequest, &payload));
+            let quits = c.commit().is_some_and(|batch| {
+                desktop_commands(&batch)
+                    .iter()
+                    .any(|(id, c)| *id == ROOT_ID && *c == DesktopCommand::Quit)
+            });
+            assert_eq!(quits, reason == "dock", "the app answers {reason}");
         }
         assert_eq!(
             QUITS.with(|q| q.borrow().clone()),
-            [
-                ("main".to_owned(), QuitReason::Menu),
-                ("main".to_owned(), QuitReason::Dock),
-                ("main".to_owned(), QuitReason::System),
-            ]
+            [QuitReason::Menu, QuitReason::Dock]
+        );
+        assert!(c.component_event(pressable, EventKind::Press, &EventPayload::None));
+        let batch = c.commit().unwrap();
+        assert_eq!(
+            root_listens_to_quit(&batch),
+            Some(false),
+            "the platform quits by itself again"
+        );
+    }
+
+    #[test]
+    fn javascript_and_components_listen_to_quit_requests_together() {
+        let mut c = core();
+        c.set_environment(crate::element::Environment {
+            os: crate::platform::Os::MacOs,
+            ..Default::default()
+        });
+        c.mount_root(&Root::of::<QuitRequests>());
+        c.commit().unwrap();
+        apply(
+            &mut c,
+            vec![Op::Listen {
+                id: ROOT_ID,
+                event: EventKind::QuitRequest,
+                enabled: true,
+            }],
+        );
+        c.commit();
+        let payload = EventPayload::Map(vec![("reason", PayloadValue::Str("menu".into()))]);
+        // JS's listeners hear it after the components'.
+        assert!(!c.component_event(ROOT_ID, EventKind::QuitRequest, &payload));
+        apply(
+            &mut c,
+            vec![Op::Listen {
+                id: ROOT_ID,
+                event: EventKind::QuitRequest,
+                enabled: false,
+            }],
+        );
+        assert_ne!(
+            c.commit().and_then(|batch| root_listens_to_quit(&batch)),
+            Some(false),
+            "the component still listens"
         );
     }
 

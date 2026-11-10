@@ -53,6 +53,9 @@ pub(crate) struct Menus {
     globals: RefCell<Vec<Global>>,
     /// The root's `onMenu` handler is set.
     listening: Cell<bool>,
+    /// `Application.on("quitRequest", …)` listeners, in order (id, owned
+    /// function).
+    quit: RefCell<Vec<(u32, JsValue)>>,
     next: Cell<u32>,
 }
 
@@ -66,6 +69,7 @@ impl Default for Menus {
             globals: RefCell::default(),
             closed: Cell::new(UNDEFINED),
             listening: Cell::new(false),
+            quit: RefCell::default(),
             next: Cell::new(0),
         }
     }
@@ -137,6 +141,7 @@ impl Menus {
             .drain(..)
             .chain(self.popup.get_mut().drain(..))
             .chain(self.tray.get_mut().drain(..))
+            .chain(self.quit.get_mut().drain(..))
         {
             // SAFETY: owned values; no JS runs from here on.
             unsafe { qjs::JS_FreeValue(raw, f) };
@@ -858,6 +863,124 @@ unsafe extern "C" fn set_menu_bar(
     }
 }
 
+// --- Application ----------------------------------------------------------------------
+
+/// `Application`: the registry's module (`quit`, `restart`) with listeners
+/// of requests to quit.
+fn application(cx: *mut JsContext) -> JsValue {
+    let app = crate::components::runtime_module(cx, "nsh/desktop", "Application")
+        // SAFETY: a new object when the runtime has none.
+        .unwrap_or_else(|| unsafe { qjs::JS_NewObject(cx) });
+    let on = reactive::new_function(cx, c"on", add_quit_listener, 2);
+    // SAFETY: the object takes the function.
+    unsafe { qjs::JS_SetPropertyStr(cx, app, c"on".as_ptr(), on) };
+    app
+}
+
+/// `Application.on("quitRequest", f)`: a function that removes the
+/// listener, which goes by itself with the owner it was added under (the
+/// component rendering), or when hot module replacement runs the module
+/// that added it again. While one listens the root does, so the platform
+/// reports requests to quit instead of quitting.
+unsafe extern "C" fn add_quit_listener(
+    cx: *mut JsContext,
+    _this: JsValue,
+    argc: c_int,
+    argv: *mut JsValue,
+) -> JsValue {
+    if dom::string_arg(cx, arg(argc, argv, 0)).as_deref() != Some("quitRequest") {
+        return throw(cx, "Application.on: the event is \"quitRequest\"");
+    }
+    let f = arg(argc, argv, 1);
+    // SAFETY: an inline check.
+    if !unsafe { qjs::JS_IsFunction(cx, f) } {
+        return throw(cx, "Application.on: the listener is a function");
+    }
+    let m = menus(cx);
+    let id = m.next.get() + 1;
+    m.next.set(id);
+    let first = {
+        let mut quit = m.quit.borrow_mut();
+        // SAFETY: a dup the listeners own.
+        quit.push((id, unsafe { qjs::JS_DupValue(cx, f) }));
+        quit.len() == 1
+    };
+    if first {
+        let on = reactive::new_function(cx, c"onQuitRequest", on_quit_request, 1);
+        let r = dom::set_handler(cx, ROOT_ID, EventKind::QuitRequest, on);
+        free(cx, on);
+        if let Err(e) = r {
+            return e;
+        }
+    }
+    let mut data = [qjs::JS_NewFloat64(id as f64)];
+    // SAFETY: the function keeps a dup of its one data value.
+    let remove = unsafe {
+        qjs::JS_NewCFunctionData(cx, Some(remove_quit_listener), 0, 0, 1, data.as_mut_ptr())
+    };
+    let remove = crate::web::js::V::own(cx, remove);
+    crate::keymap::undo_with_owner(cx, &remove);
+    remove.take()
+}
+
+unsafe extern "C" fn remove_quit_listener(
+    cx: *mut JsContext,
+    _this: JsValue,
+    _argc: c_int,
+    _argv: *mut JsValue,
+    _magic: c_int,
+    data: *mut JsValue,
+) -> JsValue {
+    let mut id = 0f64;
+    // SAFETY: one data value, the listener's id.
+    unsafe { qjs::JS_ToFloat64(cx, &mut id, *data) };
+    let (gone, empty) = {
+        let mut quit = menus(cx).quit.borrow_mut();
+        let i = quit.iter().position(|(i, _)| *i == id as u32);
+        (i.map(|i| quit.remove(i).1), quit.is_empty())
+    };
+    if let Some(f) = gone {
+        free(cx, f);
+        if empty {
+            let _ = dom::set_handler(cx, ROOT_ID, EventKind::QuitRequest, UNDEFINED);
+        }
+    }
+    UNDEFINED
+}
+
+/// A request to quit: every listener hears it (`{ reason }`), oldest
+/// first. The app quits when it calls `Application.quit()`.
+unsafe extern "C" fn on_quit_request(
+    cx: *mut JsContext,
+    _this: JsValue,
+    argc: c_int,
+    argv: *mut JsValue,
+) -> JsValue {
+    let mut e = arg(argc, argv, 0);
+    let listeners: Vec<JsValue> = menus(cx)
+        .quit
+        .borrow()
+        .iter()
+        // SAFETY: dups for the calls.
+        .map(|&(_, f)| unsafe { qjs::JS_DupValue(cx, f) })
+        .collect();
+    let mut failed = None;
+    for f in listeners {
+        if failed.is_none() {
+            // SAFETY: a call of an owned function with one borrowed argument.
+            let r = unsafe { qjs::JS_Call(cx, f, UNDEFINED, 1, &mut e) };
+            // SAFETY: an inline check.
+            if unsafe { qjs::JS_IsException(r) } {
+                failed = Some(r);
+            } else {
+                free(cx, r);
+            }
+        }
+        free(cx, f);
+    }
+    failed.unwrap_or(UNDEFINED)
+}
+
 /// The hand-written exports of `nsh/desktop` (with the registry's
 /// `Application`).
 pub(crate) const EXPORTS: &[Item] = &[
@@ -932,6 +1055,14 @@ pub(crate) const EXPORTS: &[Item] = &[
         ),
     ),
     (
+        "Application",
+        Export::Value(application),
+        Ts::value(
+            "The application as a whole (desktops; its functions do nothing\nelsewhere): quitting, restarting, and the requests to quit it hears.",
+            "ApplicationModule & ApplicationListeners",
+        ),
+    ),
+    (
         "Menu",
         Export::Value(menu),
         Ts::value(
@@ -958,7 +1089,22 @@ pub(crate) const EXPORTS: &[Item] = &[
 ];
 
 /// `nsh/desktop`'s types (with the registry's).
-pub(crate) const TYPES: &str = r#"/** `<Window>`'s props: the window's options and attributes, whether it is
+pub(crate) const TYPES: &str = r#"/** `Application`'s listeners. */
+export interface ApplicationListeners {
+  /** Listens to the user's requests to quit the app: the application menu's
+   * Quit item, the platform's quit key (Command-Q, Ctrl+Q), the Dock's Quit
+   * (`reason`). While a listener exists the app owns quitting: it keeps
+   * running and quits when it calls `Application.quit()` (after saving, or
+   * once the user confirms in its window); not calling it keeps it running.
+   * Without listeners the request quits at once. Logging out and shutting
+   * down quit as before, unreported. Every listener hears each request. The
+   * returned function stops listening; a listener added while a component
+   * renders stops with the component. Standalone apps on macOS, Windows and
+   * Linux; nothing is reported elsewhere. */
+  on(event: "quitRequest", listener: (event: { reason: QuitReason }) => void): () => void;
+}
+
+/** `<Window>`'s props: the window's options and attributes, whether it is
  * open, its content and its events. */
 export interface WindowProps extends WindowOptions {
   /** Whether it is open (controlled). Without it, open from the start
@@ -1049,11 +1195,6 @@ export interface WindowRef {
   /** Listens to it; returns a function that stops. A listener registered
    * while a component renders goes with the component. */
   on(event: "closePress", listener: (event: { reason: CloseReason }) => void): () => void;
-  /** The main window's only: the user or the system asked to quit the app
-   * (the Quit item or the quit key, the Dock's Quit, logging out) while its
-   * `quitOnRequest` is false. The app is still running: save or ask, then
-   * `Application.quit()`, or keep running. */
-  on(event: "quitRequest", listener: (event: { reason: QuitReason }) => void): () => void;
   on(event: "close", listener: () => void): () => void;
   on(event: "focusChange", listener: (event: { focused: boolean }) => void): () => void;
   on(event: "modeChange", listener: (event: { mode: WindowMode; minimized: boolean }) => void): () => void;

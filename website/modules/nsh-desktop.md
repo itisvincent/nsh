@@ -375,13 +375,17 @@ An app without `"capabilities"` in nsh.json may open windows of every kind excep
 const Application: {
   quit(): void;
   restart(): void;
+  on(event: "quitRequest", listener: (event: { reason: QuitReason }) => void): () => void;
 };
+
+type QuitReason = "menu" | "dock";
 ```
 
 | Member | Rust | Description |
 |---|---|---|
 | `quit()` | `quit()` | Quits the app, as the application menu's Quit item (`{ role: "quit" }`) and the platform's quit key do. |
 | `restart()` | `restart()` | Quits the app as `quit()` does, then starts it again with the same arguments. |
+| `on("quitRequest", l)` | `on_quit_request(f)` | Hears the user asking to quit; while a listener exists the app quits when it calls `quit()`. Returns a function that stops it. |
 
 `Application.quit()` is for a Quit of the app's own (a menu item with its own label, a button) and for restarting after an
 update. The app stops as when its last window closes, then its run ends, also when closing the window alone would
@@ -407,6 +411,53 @@ async function changeLanguage(language: string) {
   if (await confirmRestart()) Application.restart();
 }
 ```
+
+### Requests to quit
+
+By default the Quit item, the quit key (Command-Q, Ctrl+Q) and the Dock's Quit quit the app at once. An app with work it
+should not drop (unsaved changes, a running operation) listens to these requests: while a listener exists the app owns
+quitting, as a GPUI app that handles its own `Quit` action, and quits when it calls `quit()`. `reason` is `"menu"` for
+the Quit item and the quit key, `"dock"` for the Dock's Quit and another app asking it to quit (macOS).
+
+```rust tabs
+use nsh_core::{
+    desktop::QuitReason,
+    element::desktop::{on_quit_request, quit},
+    prelude::*,
+};
+
+#[component]
+fn Document() -> impl IntoElement {
+    let saved = signal(true);
+    // Removed with the component: the app quits at once again.
+    on_quit_request(move |_reason: QuitReason| {
+        if saved.get() {
+            quit();
+        } else {
+            ask_to_save(); // quits once saved; Cancel keeps the app running
+        }
+    });
+    editor()
+}
+```
+
+```tsx tabs
+import { Application } from "nsh/desktop";
+
+function Document() {
+  // Removed with the component (or by calling the function it returns).
+  Application.on("quitRequest", ({ reason }) => {
+    if (saved()) Application.quit();
+    else askToSave(); // quits once saved; Cancel keeps the app running
+  });
+  return <Editor />;
+}
+```
+
+The platform never waits for the app: it declines the request on the spot and reports it, and `quit()` is the app's
+answer, which quits without asking again. Logging out, restarting and shutting down the computer are the system's and
+quit as before. Standalone apps on macOS, Windows and Linux hear requests; a view embedded in another app leaves quitting
+to that app (a GPUI app's `AppView::on_close_request`).
 
 ## A title bar of your own
 

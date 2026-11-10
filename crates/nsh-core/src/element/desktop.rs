@@ -361,39 +361,6 @@ impl WindowRef {
         });
     }
 
-    /// Runs `f` with the reason each time the user or the system asks to
-    /// quit the app (the Quit item or the quit key, the Dock's Quit,
-    /// logging out or shutting down), under the current owner (TS:
-    /// `on("quitRequest", …)`). The main window's only: a window of the
-    /// app's own never hears it. Reported while the main window's
-    /// `quit_on_request` is `false`, when the app is still running: save or
-    /// ask in its window, then [`quit`], or keep running.
-    ///
-    /// ```ignore
-    /// let main = main_window();
-    /// main.set(WindowAttributes { quit_on_request: Some(false), ..Default::default() });
-    /// main.on_quit_request(move |_reason| {
-    ///     if !unsaved.get_untracked() {
-    ///         quit();
-    ///     } else {
-    ///         ask_to_save.set(true);
-    ///     }
-    /// });
-    /// ```
-    pub fn on_quit_request(&self, f: impl Fn(QuitReason) + 'static) {
-        if self.close_press.is_some() {
-            return;
-        }
-        let signal = super::ambient::quit_request_signal();
-        let seen = super::stored(signal.with_untracked(|(count, _)| *count));
-        super::effect(move || {
-            let (count, reason) = signal.get();
-            if seen.replace(count) != count {
-                super::untracked(|| f(reason));
-            }
-        });
-    }
-
     /// Runs `f` with `focused` when it gains or loses the focus.
     pub fn on_focus_change(&self, f: impl Fn(bool) + 'static) {
         self.on_change(
@@ -734,8 +701,6 @@ impl IntoElement for Window {
                                 }
                             }
                             WindowEvent::Closed { cause } => close(*cause),
-                            // The main window's only.
-                            WindowEvent::QuitRequest { .. } => {}
                         }
                     }),
                 ));
@@ -968,16 +933,45 @@ impl super::Component for OpenedWindowsHost {
 /// its windows close and the engine stops as when the last window closes
 /// (an embedding app's close handling runs as it does for the Quit item),
 /// then the app's run ends, also when closing the window alone would leave
-/// it running (a window kept hidden for the Dock, a tray icon). It is the
-/// app's answer to a quit request it asked to hear (the main window's
-/// `quit_on_request: false`, [`WindowRef::on_quit_request`]); once called
-/// the app cannot cancel it; a GPUI host that owns the window is
+/// it running (a window kept hidden for the Dock, a tray icon). It is also
+/// the app's answer to a request it listens to ([`on_quit_request`]). Once
+/// called the app cannot cancel it; a GPUI host that owns the window is
 /// asked first and quits when it is ready. For a menu item or a button of
 /// the app's own that quits, and for restarting after an update. A view
 /// embedded in another app leaves the app's lifecycle to that app. On
 /// platforms without desktop windows this has no effect.
 pub fn quit() {
     super::desktop_command(DesktopCommand::Quit);
+}
+
+/// Runs `f` with the reason each time the user asks to quit the app (the
+/// application menu's Quit item, the platform's quit key, the Dock's Quit),
+/// under the current owner (TS: `Application.on("quitRequest", …)`). While
+/// a listener exists the app owns quitting, as a GPUI app that handles its
+/// own `Quit` action does: the app keeps running, and quits when it calls
+/// [`quit`] (after saving, or once the user confirms in its window); not
+/// calling it keeps it running. Without listeners the request quits at
+/// once, as before. Logging out, restarting and shutting down are the
+/// system's: they quit as before, unreported. Standalone apps on macOS,
+/// Windows and Linux; a view embedded in another app leaves the app's
+/// lifecycle to that app (a GPUI host: `AppView::on_close_request`).
+///
+/// ```ignore
+/// on_quit_request(move |_reason| {
+///     if unsaved.get_untracked() {
+///         confirm_quit.set(true); // a dialog whose Quit button calls `quit()`
+///     } else {
+///         quit();
+///     }
+/// });
+/// ```
+pub fn on_quit_request(f: impl Fn(QuitReason) + 'static) {
+    let owner = Owner::current();
+    let listener: super::quit::QuitListener = Rc::new(move |reason| owner.run(|| f(reason)));
+    let quit = &super::ambient::executor().quit;
+    let id = quit.borrow_mut().add(listener);
+    let subscription = super::quit::QuitSubscription::new(quit, id);
+    super::cleanup(move || drop(subscription));
 }
 
 /// Restarts the app (TS: `Application.restart`): it quits as [`quit`]

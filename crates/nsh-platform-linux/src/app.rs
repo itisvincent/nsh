@@ -618,7 +618,7 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> glib::ExitCode {
             #[cfg(not(feature = "dev"))]
             Err(_) => {}
         }
-        install_shortcuts(app, &window);
+        install_shortcuts(app, &window, Rc::downgrade(view.surface()));
         *shown.borrow_mut() = Some((window.clone(), view.clone()));
         // The window keeps the view (and its engine) alive.
         unsafe_keep(&window, view);
@@ -661,11 +661,22 @@ fn prefer_gl_on_nvidia() {
 
 /// GNOME's window shortcuts: Ctrl+W closes the window, Ctrl+Q quits, F11
 /// toggles full screen. Accelerators also match the keys of the layout's
-/// Latin group, so they work under Cyrillic or Greek layouts too.
-fn install_shortcuts(app: &gtk::Application, window: &gtk::ApplicationWindow) {
+/// Latin group, so they work under Cyrillic or Greek layouts too. Ctrl+Q
+/// is a request to quit, as the Quit item: the app hears it while it
+/// listens ([`crate::window::quit_request`]).
+fn install_shortcuts(
+    app: &gtk::Application,
+    window: &gtk::ApplicationWindow,
+    surface: std::rc::Weak<Surface>,
+) {
     let quit = gtk::gio::SimpleAction::new("quit", None);
     let weak = app.downgrade();
     quit.connect_activate(move |_, _| {
+        if surface.upgrade().is_some_and(|surface| {
+            crate::window::quit_request(&surface, nsh_core::desktop::QuitReason::Menu)
+        }) {
+            return;
+        }
         if let Some(app) = weak.upgrade() {
             quit_application(&app);
         }
